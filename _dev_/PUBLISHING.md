@@ -7,11 +7,11 @@ This project includes an automated publishing script to streamline the release p
 Before using the publishing scripts, ensure you have:
 
 1. **GitHub CLI (gh)** installed - [Installation guide](https://cli.github.com/)
-2. **npm** authentication configured for publishing (or trusted publishing via CI — see below)
+2. **npm**: no authentication; CI publishes through trusted publishing (see below)
 3. **Git** configured with push access to the repository
 4. You are on the `main` branch with unpushed commits ready to release
 
-> Before the first publish, switch the `langsys-js-typescript` dependency in `package.json` from `file:../langsys-js-typescript` to a published semver range (e.g. `^0.2.0`). The `file:` form is for the local monorepo workflow only.
+> `langsys-js-typescript` is a published semver range in `package.json`, and the lockfile resolves it from registry.npmjs.org. A `file:` link or `npm link` is never committed (see `CLAUDE.md`, "Local development setup").
 
 ## Publishing Script
 
@@ -47,7 +47,7 @@ The publishing script automates the entire release process:
    - Create and push git tag
 
 5. **Release Creation**
-   - Create GitHub release with auto-generated notes
+   - Create the GitHub release, its notes an install command, the commits since the last version and a link to the full diff
    - The `release: published` event triggers the npm publish workflow
 
 6. **Error Handling**
@@ -63,6 +63,15 @@ Versions must follow semantic versioning:
 ## How publishing actually happens (trusted publishing)
 
 The local script **does not** run `npm publish`. Creating the GitHub Release fires `.github/workflows/publish.yml`, which runs `npm ci` → `npm run typecheck` → `npm test` → `npm run build` → `npm publish --provenance` inside the `npm-publish` GitHub Environment using OIDC. No long-lived npm token is stored anywhere.
+
+The same run then announces the release in the Langsys Logs channel in Mattermost as the `langsys` bot, with `_dev_/announce-release.sh` (SDK spec REL-1), once npm lists the new version, or when its five-minute window for that ends, with a warning. The message is the package and version (marked as a pre-release when the version has a semver pre-release part; neither GitHub's pre-release flag nor an npm dist-tag decides it), then links to the version on npm and to the release, then the release notes cut at 3,000 code points. The notes come last, so a code block or list the cut leaves open runs to the end of the post and holds only notes. It goes to Mattermost's `POST /posts` with the repository secrets `MATTERMOST_BASE_URL` (ending in `/api/v4`), `MATTERMOST_BOT_TOKEN` and `MATTERMOST_BOT_CHANNEL_ID`, which reach the script only through the step's environment and are never printed; the token reaches curl in a header file, not as an argument. An announcement that cannot be posted leaves a warning on the run and never fails the release.
+
+So that such a warning is not the first sign of trouble, `.github/workflows/release-post-dry-run.yml` runs the same script as a dry run on every push and pull request, for the latest release, and on a manual run (Actions → "Langsys Logs post (dry run)" → Run workflow) for the tag given. It prints the payload it would send, with the channel shown as `<MATTERMOST_BOT_CHANNEL_ID>`, posts nothing, fails when it cannot build a payload, and warns when any of the three secrets is missing; it is handed only whether each is set. `src/release-post.test.ts`, in `npm test`, runs the script and both workflows' steps against stand-ins for npm, curl and gh, and renders messages as Mattermost does, with its fork of marked and with commonmark.js, which the mobile apps' fork builds on, to check that the links stay links wherever the cut falls. To print a release's announcement locally:
+
+```bash
+gh api repos/langsys/langsys-js-react/releases/tags/vX.Y.Z | jq '{release: .}' > event.json
+DRY_RUN=1 _dev_/announce-release.sh event.json
+```
 
 The three trust-handshake strings must stay in sync:
 - GitHub Environment name: `npm-publish`
@@ -82,7 +91,7 @@ git push origin main
 git tag -a vx.y.z -m "Release vx.y.z"
 git push origin vx.y.z
 gh release create vx.y.z --title "vx.y.z" --notes "Release notes here"
-# then either let CI publish, or: npm publish
+# CI publishes it and posts it to Langsys Logs; there is no npm token to publish from here
 ```
 
 ## Troubleshooting

@@ -4,7 +4,17 @@ import reactHooks from 'eslint-plugin-react-hooks';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-    { ignores: ['dist', 'node_modules', 'example', '.svelte-kit', 'coverage'] },
+    // src/test-helpers/mattermost-marked.cjs is vendored byte-exact from mattermost/marked.
+    {
+        ignores: [
+            'dist',
+            'node_modules',
+            'example',
+            '.svelte-kit',
+            'coverage',
+            'src/test-helpers/mattermost-marked.cjs',
+        ],
+    },
     js.configs.recommended,
     ...tseslint.configs.recommended,
     {

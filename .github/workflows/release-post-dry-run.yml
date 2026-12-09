@@ -1,0 +1,45 @@
+name: Langsys Logs post (dry run)
+
+# Prints the Langsys Logs announcement a release gets, without posting it (SDK spec REL-1):
+# on every push and pull request for the latest release, and on a manual run for the tag
+# given. It runs the script the publish workflow runs, on the release in the event's
+# shape, so a script that can no longer build a post fails here: a release swallows a failed
+# post, so there it would show only as a missing announcement. It is handed only whether
+# each secret is set, never a value, and says which are missing.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The version tag whose announcement to print, e.g. v0.7.0. Nothing is posted.
+        required: true
+
+jobs:
+  dry-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Print the announcement
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          DRY_RUN: '1'
+          MATTERMOST_BASE_URL: ${{ secrets.MATTERMOST_BASE_URL != '' }}
+          MATTERMOST_BOT_TOKEN: ${{ secrets.MATTERMOST_BOT_TOKEN != '' }}
+          MATTERMOST_BOT_CHANNEL_ID: ${{ secrets.MATTERMOST_BOT_CHANNEL_ID != '' }}
+        # A tag with no release reads as a release with empty notes.
+        run: |
+          if [ -z "$TAG" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$RUNNER_TEMP/release.json"
+          elif ! gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > "$RUNNER_TEMP/release.json"; then
+            echo "$TAG has no release; reading it as one with empty notes."
+            jq -n --arg tag "$TAG" '{tag_name: $tag, body: ""}' > "$RUNNER_TEMP/release.json"
+          fi
+          jq '{release: .}' "$RUNNER_TEMP/release.json" > "$RUNNER_TEMP/event.json"
+          _dev_/announce-release.sh "$RUNNER_TEMP/event.json"

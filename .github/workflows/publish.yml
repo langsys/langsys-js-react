@@ -32,3 +32,18 @@ jobs:
       - run: npm run build
 
       - run: npm publish --provenance
+
+      # After the publish succeeded, and never failing the release (SDK spec REL-1). The script
+      # reads the release from the event file, never from env or an argument: the notes can
+      # reach GitHub's 125,000-character limit, past the 128 KiB Linux allows either one. The
+      # step's limit is a few minutes past the script's five-minute wait for npm to list the
+      # version; a job's limit would fail the release, a step's honours continue-on-error.
+      - name: Announce the release in Langsys Logs
+        if: success()
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          MATTERMOST_BASE_URL: ${{ secrets.MATTERMOST_BASE_URL }}
+          MATTERMOST_BOT_TOKEN: ${{ secrets.MATTERMOST_BOT_TOKEN }}
+          MATTERMOST_BOT_CHANNEL_ID: ${{ secrets.MATTERMOST_BOT_CHANNEL_ID }}
+        run: _dev_/announce-release.sh "$GITHUB_EVENT_PATH"
