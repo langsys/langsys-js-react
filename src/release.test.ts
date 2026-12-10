@@ -280,6 +280,29 @@ describe('the version', () => {
         expect(released()).toBe('3.0.0');
     });
 
+    it('releases a [version:X.Y.Z] that stands beside [bump:none], on one line or two', () => {
+        git('tag', 'v1.4.2');
+        const base = head();
+        commit('Rewrite\n\n[bump:none] [version:3.0.0]');
+        expect(released()).toBe('3.0.0');
+        git('reset', '-q', '--hard', base);
+        commit('Rewrite\n\n[version:3.0.0]\n[bump:none]');
+        expect(released()).toBe('3.0.0');
+    });
+
+    it('starts the numbers below a bump at zero, and keeps those above it', () => {
+        git('tag', 'v1.4.2');
+        const base = head();
+        commit('Big\n\n[bump:major]');
+        expect(released()).toBe('2.0.0');
+        git('reset', '-q', '--hard', base);
+        commit('Feature\n\n[bump:minor]');
+        expect(released()).toBe('1.5.0');
+        git('reset', '-q', '--hard', base);
+        commit('Fix\n\n[bump:patch]');
+        expect(released()).toBe('1.4.3');
+    });
+
     it('fails on two different versions among the lines read; one on HEAD settles it', () => {
         git('tag', 'v1.4.2');
         const base = head();

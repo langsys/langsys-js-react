@@ -218,6 +218,20 @@ describe('the message', () => {
         );
     });
 
+    it('titles every version alike, with no mark for a pre-release part or for GitHub calling it one', () => {
+        const title = (rel: Release) => message(rel).split('\n')[0];
+        expect(title(release({ prerelease: true }))).toBe(`**${PACKAGE} 0.7.1** released`);
+        expect(
+            title(
+                release({
+                    tag_name: 'v1.0.0-beta.1',
+                    prerelease: true,
+                    html_url: `https://github.com/${REPO}/releases/tag/v1.0.0-beta.1`,
+                })
+            )
+        ).toBe(`**${PACKAGE} 1.0.0-beta.1** released`);
+    });
+
     it('links the release by its repository and tag, on a runner and off one', () => {
         expect(message(release(), { GITHUB_REPOSITORY: 'other/repo' })).toContain(
             '[Release notes](https://github.com/other/repo/releases/tag/v0.7.1)'
@@ -387,7 +401,7 @@ describe('the message', () => {
         const returns = script(release({ body: 'ab\r\n'.repeat(31_250) }), { DRY_RUN: '1' });
         expect(returns.status, returns.stderr).toBe(0);
         expect(returns.ms).toBeLessThan(5000);
-        const spaces = script(release({ body: 'x' + ' '.repeat(60_000) + 'y' + '\n'.repeat(60_000) }), {
+        const spaces = script(release({ body: 'x' + ' '.repeat(120_000) + 'y' + '\n'.repeat(60_000) }), {
             DRY_RUN: '1',
         });
         expect(spaces.status, spaces.stderr).toBe(0);
@@ -490,8 +504,8 @@ describe('a real run', () => {
         const r = script(release(), {
             ...SECRETS,
             FAKE_NPM_HANG: '1',
-            // A window several read limits long, so a loaded machine's slow start still leaves room
-            // for a second read once the first is ended at its limit.
+            // A window several read limits long, so the first read, ended at its limit, leaves
+            // room for another before the window ends.
             RELEASE_POST_WINDOW: '6',
             RELEASE_POST_READ_LIMIT: '1',
         });
@@ -679,8 +693,8 @@ describe('release-post-dry-run.yml', () => {
         expect(bare.stdout).toContain(`**${PACKAGE} 0.6.9** released\n[npm]`);
     });
 
-    it('prints the notice a failed release run posts, and posts nothing', () => {
-        // A history of its own, so what this repository's HEAD carries cannot change the case.
+    /** A history of its own, so what this repository's HEAD carries cannot change a case. */
+    function ownHistory(): string {
         const repo = join(dir, 'repo');
         const gitEnv = {
             ...process.env,
@@ -696,7 +710,11 @@ describe('release-post-dry-run.yml', () => {
         execFileSync('git', ['commit', '-q', '--allow-empty', '-m', 'Change'], { cwd: repo, env: gitEnv });
         symlinkSync(join(ROOT, '_dev_'), join(repo, '_dev_'));
         copyFileSync(join(ROOT, 'package.json'), join(repo, 'package.json'));
-        const r = bash(failure.run!, env(failure), repo);
+        return repo;
+    }
+
+    it('prints the notice a failed release run posts, and posts nothing', () => {
+        const r = bash(failure.run!, env(failure), ownHistory());
         expect(r.status, r.stderr).toBe(0);
         expect(r.stdout).toContain('Dry run: a release run that failed posts this to Langsys Logs.');
         expect(JSON.parse(r.stdout.trimEnd().split('\n').pop()!)).toEqual({
@@ -704,5 +722,25 @@ describe('release-post-dry-run.yml', () => {
             message: `**${PACKAGE} 0.0.0** release failed\n[Run](https://github.com/${REPO}/actions/runs/77) · failed in Release`,
         });
         expect(curlCalled()).toBe(false);
+    });
+
+    it('builds no notice without a run to link or a job to name: a dry run fails, a real run warns and posts nothing', () => {
+        const repo = ownHistory();
+        for (const [name, why] of [
+            ['GITHUB_RUN_ID', 'no run to link'],
+            ['FAILED_JOB', 'no failed job to name'],
+        ]) {
+            const dry = bash(failure.run!, { ...env(failure), [name]: undefined }, repo);
+            expect(dry.status, name).toBe(1);
+            expect(dry.stderr).toBe(`announce-release: ${why}\n`);
+            const real = bash(
+                failure.run!,
+                { ...env(failure), ...SECRETS, DRY_RUN: undefined, [name]: undefined },
+                repo
+            );
+            expect(real.status, real.stderr).toBe(0);
+            expect(real.stdout).toBe(`::warning::The failed release was not announced in Langsys Logs: ${why}\n`);
+            expect(curlCalled()).toBe(false);
+        }
     });
 });

@@ -1,10 +1,12 @@
 // Stand-ins for what the release scripts (SDK spec REL-1, REL-2) reach: npm, Mattermost behind
 // curl, and GitHub behind gh, installed on a PATH of their own so nothing reaches the
 // registry, Mattermost or GitHub. Each keeps what it was asked in the directory FAKE_DIR names.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expect } from 'vitest';
+import { afterAll, expect } from 'vitest';
 import { parse } from 'yaml';
 
 export const ROOT = fileURLToPath(new URL('../..', import.meta.url));
@@ -212,11 +214,31 @@ esac
 `,
 };
 
-/** Writes the stand-ins into `<dir>/bin` and returns that directory. */
+let written: string | undefined;
+afterAll(() => {
+    if (written) rmSync(written, { recursive: true, force: true });
+});
+
+/**
+ * The stand-ins, written once per test file and each run once. macOS checks an executable file the
+ * first time it runs, which takes up to seconds, longer than the limits the scripts' timing tests
+ * hold them to; a link to a file that has run starts at once.
+ */
+function writtenStandins(): string {
+    if (written) return written;
+    const at = mkdtempSync(join(tmpdir(), 'release-standins-'));
+    for (const [name, text] of Object.entries(STANDINS)) {
+        writeFileSync(join(at, name), text, { mode: 0o755 });
+        spawnSync(join(at, name), ['--version'], { env: { FAKE_DIR: at } });
+    }
+    return (written = at);
+}
+
+/** Links the stand-ins into `<dir>/bin` and returns that directory. */
 export function standins(dir: string): string {
     const bin = join(dir, 'bin');
     mkdirSync(bin, { recursive: true });
-    for (const [name, text] of Object.entries(STANDINS)) writeFileSync(join(bin, name), text, { mode: 0o755 });
+    for (const name of Object.keys(STANDINS)) symlinkSync(join(writtenStandins(), name), join(bin, name));
     return bin;
 }
 
