@@ -74,7 +74,7 @@ localeHeaders()              // re-exported by reference (FRM-6): { 'Accept-Lang
 canonicalizeLocale(locale)   // re-exported BCP 47 normalizer — LOWERCASES ('en-US' → 'en-us'), per WIRE-3; the SDK canonicalizes all locale input since base 0.3.0
 interpolate(text, params, locale)  // re-exported pure helper (ICU included) for where hooks can't run; the core is a dependency, not a peer, so importing it directly breaks under pnpm / Yarn PnP
 
-// Write gating (ticket 838; requires the unreleased base SDK build that carries it)
+// Write gating (ticket 838; base SDK 0.7.x)
 // NOTE: the raw `writeEnabled` signal is deliberately NOT re-exported — see the
 // reasoning at the export site in src/index.ts, pinned by write-enabled-surface.test.ts.
 // Access it through useWriteEnabled(); advanced consumers can import the raw signal
