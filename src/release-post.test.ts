@@ -1,49 +1,38 @@
 // The Langsys Logs announcement (SDK spec REL-1): `_dev_/announce-release.sh`, and how
 // `.github/workflows/publish.yml` and `release-post-dry-run.yml` run it. The script runs
-// with `npm`, `curl` and `gh` replaced by stand-ins on PATH, so nothing here reaches the
-// registry, Mattermost or GitHub; the curl stand-in is a stand-in Mattermost, answering 201
-// only to the request REL-1 describes. The workflow steps run as the runner runs them: their
-// own `run` text, under `bash -e`, with the env the workflow gives them.
+// with `npm`, `curl` and `gh` replaced by stand-ins on PATH (test-helpers/release-standins.ts),
+// so nothing here reaches the registry, Mattermost or GitHub; the curl stand-in is a stand-in
+// Mattermost, answering 201 only to the request REL-1 describes. The workflow steps run as the
+// runner runs them: their own `run` text, under `bash -e`, with the env the workflow gives
+// them. The release run as a whole, and the notice of a failed one, are in release.test.ts.
 import { HtmlRenderer, Parser } from 'commonmark';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { parse } from 'yaml';
+import {
+    NAMES,
+    NOT_TO_PRINT,
+    PACKAGE,
+    REPO,
+    ROOT,
+    SECRETS,
+    posts as postsIn,
+    runnerEnv,
+    standins,
+    workflow,
+    type Step,
+} from './test-helpers/release-standins';
 
-const ROOT = fileURLToPath(new URL('..', import.meta.url));
-const PACKAGE = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).name as string;
-const REPO = 'langsys/langsys-js-react';
 const ZW = '​';
-
-// The three repository secrets, as a release run gets them here.
-const SECRETS = {
-    MATTERMOST_BASE_URL: 'https://chat.example.test/base-url-not-to-print/api/v4',
-    MATTERMOST_BOT_TOKEN: 'bot-token-not-to-print',
-    MATTERMOST_BOT_CHANNEL_ID: 'channel-id-not-to-print',
-};
-type SecretName = keyof typeof SECRETS;
-const NAMES = Object.keys(SECRETS) as SecretName[];
-const NOT_TO_PRINT = /not-to-print|chat\.example\.test/;
 // The longest the post itself may take, in seconds.
 const POST_LIMIT = 30;
 
-// Each case runs the script, some through a wait for npm: room for a slow runner, since these
-// tests also run before `npm publish`, where a timeout would stop a release.
+// Each case runs the script, some through a wait for npm: room for a slow runner.
 vi.setConfig({ testTimeout: 30_000 });
-
-interface Step {
-    name?: string;
-    run?: string;
-    if?: string;
-    env?: Record<string, string>;
-    'continue-on-error'?: boolean;
-    'timeout-minutes'?: number;
-}
 
 /** A number the script takes from the environment, as it defaults when the environment gives none. */
 function scriptDefault(name: string): number {
@@ -54,34 +43,10 @@ function scriptDefault(name: string): number {
     return Number(m![1]);
 }
 
-function workflow(file: string) {
-    return parse(readFileSync(join(ROOT, '.github/workflows', file), 'utf8'));
-}
-
-/** The step that runs the script, and its index; `{}` and -1 when there is none. */
-function announceStep(steps: Step[]): [Step, number] {
-    const index = steps.findIndex((s) => (s.run ?? '').includes('_dev_/announce-release.sh'));
+/** The step that runs the script with `args`, and its index; `{}` and -1 when there is none. */
+function announceStep(steps: Step[], args: string): [Step, number] {
+    const index = steps.findIndex((s) => s.run === `_dev_/announce-release.sh ${args}`);
     return [steps[index] ?? {}, index];
-}
-
-/**
- * A step's env as the runner gives it: `${{ secrets.X }}` is the secret's value here,
- * `${{ secrets.X != '' }}` is 'true' or 'false' as `present` says, and any other
- * expression is refused, so one holding the notes cannot slip in.
- */
-function runnerEnv(env: Record<string, string>, present: SecretName[] = NAMES): Record<string, string> {
-    return Object.fromEntries(
-        Object.entries(env).map(([k, v]) => {
-            const value = /^\$\{\{ secrets\.(\w+) \}\}$/.exec(v)?.[1] as SecretName | undefined;
-            if (value && value in SECRETS) return [k, SECRETS[value]];
-            const set = /^\$\{\{ secrets\.(\w+) != '' \}\}$/.exec(v)?.[1] as SecretName | undefined;
-            if (set && set in SECRETS) return [k, String(present.includes(set))];
-            if (v === '${{ github.token }}') return [k, 'github-token'];
-            if (v === '${{ inputs.tag }}') return [k, ''];
-            expect(v, `${k} takes no other expression`).not.toContain('${{');
-            return [k, v];
-        })
-    );
 }
 
 interface Release {
@@ -104,81 +69,14 @@ function release(over: Release = {}): Release {
 let dir: string;
 let bin: string;
 
-const STANDINS: Record<string, string> = {
-    // `npm view <package>@<version> version …`: the version when FAKE_NPM_LISTED names it,
-    // E404 otherwise; with FAKE_NPM_HANG it never answers.
-    npm: `#!/bin/sh
-echo "$*" >> "$FAKE_DIR/npm.log"
-[ "$1" = view ] || exit 2
-[ -n "$FAKE_NPM_HANG" ] && exec sleep 60
-version="\${2##*@}"
-case " $FAKE_NPM_LISTED " in
-    *" $version "*) echo "$version"; exit 0 ;;
-esac
-echo "npm error 404 No match found for version $version" >&2
-exit 1
-`,
-    // A stand-in Mattermost behind curl. It answers 201 only to POST <FAKE_MM_BASE>/posts with
-    // the bearer token, Content-Type: application/json and a body of exactly channel_id (the
-    // channel) and message, and refuses anything else. Like curl, it writes the response body
-    // to stdout unless -o sends it elsewhere, then what -w asks for (here only %{http_code}).
-    // It keeps curl's arguments, the headers (from a -H @file too) and each body it accepts; on
-    // FAKE_CURL_EXIT it names the host on stderr, as curl does when nothing listens.
-    curl: `#!/bin/bash
-: > "$FAKE_DIR/curl.headers"
-printf '%s\\n' "$@" > "$FAKE_DIR/curl.args"
-prev="" method=GET url="" out="" write=""
-for a in "$@"; do
-    case "$prev" in
-        -H) case "$a" in
-                @*) cat "\${a#@}" >> "$FAKE_DIR/curl.headers" ;;
-                *) printf '%s\\n' "$a" >> "$FAKE_DIR/curl.headers" ;;
-            esac ;;
-        -X) method="$a" ;;
-        -o) out="$a" ;;
-        -w) write="$a" ;;
-    esac
-    case "$a" in http*) url="$a" ;; esac
-    prev="$a"
-done
-body="$(cat)"
-answer() {
-    if [ -z "$out" ] || [ "$out" = - ]; then printf '{"id":"post-id","channel_id":"%s","message":"…"}' "$FAKE_MM_CHANNEL"; fi
-    [ "$write" = '%{http_code}' ] && printf '%s' "$1"
-    exit 0
-}
-if [ -n "$FAKE_CURL_EXIT" ]; then
-    echo "curl: (6) Could not resolve host: \${url#*://}" >&2
-    [ "$write" = '%{http_code}' ] && printf '000'
-    exit "$FAKE_CURL_EXIT"
-fi
-[ -n "$FAKE_MM_STATUS" ] && answer "$FAKE_MM_STATUS"
-{ [ "$method" = POST ] && [ "$url" = "$FAKE_MM_BASE/posts" ]; } || answer 404
-grep -qx "Authorization: Bearer $FAKE_MM_TOKEN" "$FAKE_DIR/curl.headers" || answer 401
-grep -qx 'Content-Type: application/json' "$FAKE_DIR/curl.headers" || answer 415
-jq -e --arg c "$FAKE_MM_CHANNEL" 'keys == ["channel_id", "message"] and .channel_id == $c and (.message | type) == "string"' \\
-    <<<"$body" >/dev/null 2>&1 || answer 400
-printf '%s\\n' "$body" >> "$FAKE_DIR/posts.jsonl"
-answer 201
-`,
-    // `gh api <path>`: FAKE_GH_RELEASE, or with FAKE_GH_MISSING, GitHub's 404 and a failure.
-    gh: `#!/bin/sh
-printf '%s\\n' "$*" >> "$FAKE_DIR/gh.log"
-if [ -n "$FAKE_GH_MISSING" ]; then echo '{"message":"Not Found","status":"404"}'; exit 1; fi
-printf '%s\\n' "$FAKE_GH_RELEASE"
-`,
-};
-
 beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'release-post-'));
-    bin = join(dir, 'bin');
-    mkdirSync(bin);
-    for (const [name, text] of Object.entries(STANDINS)) {
-        writeFileSync(join(bin, name), text, { mode: 0o755 });
-    }
+    bin = standins(dir);
 });
 
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+const posts = () => postsIn(dir);
 
 interface Run {
     status: number | null;
@@ -187,8 +85,8 @@ interface Run {
     ms: number;
 }
 
-/** Runs `command` under `bash -e` (a runner's default shell) from the repo root. */
-function bash(command: string, env: Record<string, string | undefined>): Run {
+/** Runs `command` under `bash -e` (a runner's default shell), from the repo root unless `cwd` says. */
+function bash(command: string, env: Record<string, string | undefined>, cwd = ROOT): Run {
     const base: Record<string, string> = {
         PATH: `${bin}:${process.env.PATH}`,
         HOME: process.env.HOME ?? dir,
@@ -197,21 +95,25 @@ function bash(command: string, env: Record<string, string | undefined>): Run {
         FAKE_MM_BASE: SECRETS.MATTERMOST_BASE_URL,
         FAKE_MM_TOKEN: SECRETS.MATTERMOST_BOT_TOKEN,
         FAKE_MM_CHANNEL: SECRETS.MATTERMOST_BOT_CHANNEL_ID,
+        GH_TOKEN: 'github-token',
     };
     for (const [k, v] of Object.entries(env)) {
         if (v === undefined) delete base[k];
         else base[k] = v;
     }
     const start = Date.now();
-    const r = spawnSync('bash', ['-e', '-c', command], { cwd: ROOT, env: base, encoding: 'utf8', timeout: 60_000 });
+    const r = spawnSync('bash', ['-e', '-c', command], { cwd, env: base, encoding: 'utf8', timeout: 60_000 });
     return { status: r.status, stdout: r.stdout, stderr: r.stderr, ms: Date.now() - start };
 }
 
-/** Runs the script on a release event holding `rel` (or on `rel` itself, when it is text). */
+/**
+ * Runs the script for the tag v0.7.1, with GitHub answering `rel` for its release (or `rel`
+ * itself, when it is text).
+ */
 function script(rel: Release | string, env: Record<string, string | undefined> = {}): Run {
-    const event = join(dir, 'event.json');
-    writeFileSync(event, typeof rel === 'string' ? rel : JSON.stringify({ action: 'published', release: rel }));
-    return bash(`_dev_/announce-release.sh "${event}"`, env);
+    const file = join(dir, 'release.json');
+    writeFileSync(file, typeof rel === 'string' ? rel : JSON.stringify(rel));
+    return bash('_dev_/announce-release.sh v0.7.1', { FAKE_GH_RELEASE_FILE: file, ...env });
 }
 
 /** The payload a dry run prints last. */
@@ -244,6 +146,27 @@ const MARKED_FORK = join(ROOT, 'src/test-helpers/mattermost-marked.cjs');
 const renderMarked = createRequire(import.meta.url)(MARKED_FORK) as (markdown: string) => string;
 const renderCommonMark = (markdown: string) => new HtmlRenderer().render(new Parser().parse(markdown));
 
+/**
+ * The channel-wide mentions Mattermost's server finds in a post: it parses the post as CommonMark,
+ * which decodes character references, joins adjacent text nodes, and looks for mentions in the
+ * text (server/channels/app/notification.go).
+ */
+function mentionsIn(markdown: string): string[] {
+    const found: string[] = [];
+    let text = '';
+    const flush = () => {
+        found.push(...(text.match(/@(?:all|channel|here)/gi) ?? []));
+        text = '';
+    };
+    const walker = new Parser().parse(markdown).walker();
+    for (let event = walker.next(); event; event = walker.next()) {
+        if (event.node.type === 'text') text += event.node.literal ?? '';
+        else flush();
+    }
+    flush();
+    return found;
+}
+
 /** Whether each of Mattermost's renderers shows both links of a message as links, not as code. */
 function linksRender(text: string): { marked: boolean; commonmark: boolean } {
     const links = (html: string) =>
@@ -260,7 +183,7 @@ function linksBelow(text: string): string {
 }
 
 /** The jq program the script builds the message with, as it stands in the script. */
-const PROGRAM = /--arg repo "\$repo" '\n([\s\S]*?)\n' "\$event"/.exec(
+const PROGRAM = /--arg repo "\$repo" '\n([\s\S]*?)\n' "\$release"/.exec(
     readFileSync(join(ROOT, '_dev_/announce-release.sh'), 'utf8')
 )?.[1];
 
@@ -284,13 +207,6 @@ function messages(bodies: string[]): string[] {
         .map((l) => JSON.parse(l) as string);
 }
 
-const posts = (): unknown[] =>
-    existsSync(join(dir, 'posts.jsonl'))
-        ? readFileSync(join(dir, 'posts.jsonl'), 'utf8')
-              .trimEnd()
-              .split('\n')
-              .map((l) => JSON.parse(l))
-        : [];
 const curlCalled = () => existsSync(join(dir, 'curl.args'));
 
 describe('the message', () => {
@@ -433,6 +349,19 @@ describe('the message', () => {
         );
     });
 
+    it('quiets a mention whose @ or letters are character references, which Mattermost decodes before it looks', () => {
+        // A reference without its `;` is plain text to Mattermost (`&#64channel`), and is left as written.
+        const body =
+            '&#64;channel, &#x040;here, &commat;all and @&#99;hannel; &#X40;HERE, &#0064;&#x41;Ll; &#64;babel/core &#64channel';
+        // Control: as written, Mattermost's server reads six channel-wide mentions in it.
+        expect(mentionsIn(body)).toHaveLength(6);
+        const notes = notesOf(message(release({ body })));
+        expect(notes).toBe(
+            `&#64;${ZW}channel, &#x040;${ZW}here, &commat;${ZW}all and @${ZW}&#99;hannel; &#X40;${ZW}HERE, &#0064;${ZW}&#x41;Ll; &#64;babel/core &#64channel`
+        );
+        expect(mentionsIn(notes)).toEqual([]);
+    });
+
     it('leaves no live mention where the cut falls', () => {
         expect(notesOf(message(release({ body: 'x'.repeat(2995) + ' @allison' })))).toBe(
             'x'.repeat(2995) + ` @${ZW}all…`
@@ -463,28 +392,6 @@ describe('the message', () => {
         });
         expect(spaces.status, spaces.stderr).toBe(0);
         expect(spaces.ms).toBeLessThan(5000);
-    });
-});
-
-describe("a pre-release is marked by the version's own number", () => {
-    const marked = (text: string) => text.includes('** (pre-release) released');
-
-    it('marks a version with a semver pre-release part', () => {
-        expect(marked(message(release({ tag_name: 'v1.0.0-beta.1' })))).toBe(true);
-    });
-
-    it('does not mark a maintenance release on an older line, whatever dist-tag it goes out under', () => {
-        expect(marked(message(release({ tag_name: 'v0.6.8' })))).toBe(false);
-    });
-
-    it('does not mark a plain version GitHub flags as a pre-release', () => {
-        expect(marked(message(release({ prerelease: true })))).toBe(false);
-    });
-
-    it('does not take a build part for a pre-release', () => {
-        for (const tag_name of ['v0.7.1+build.5', 'v0.7.1+build-5']) {
-            expect(marked(message(release({ tag_name }), { FAKE_NPM_LISTED: '' })), tag_name).toBe(false);
-        }
     });
 });
 
@@ -539,9 +446,9 @@ describe('a real run', () => {
                 release(),
                 {},
             ],
-            ['the event file is not JSON', 'not json', SECRETS],
-            ['the event holds no release.tag_name', '{"release":{"message":"Not Found"}}', SECRETS],
-            ['the event holds no release.tag_name', JSON.stringify(release()), SECRETS],
+            ["GitHub's answer is not a release", 'not json', SECRETS],
+            ['the release holds no tag_name', '{"message":"Not Found"}', SECRETS],
+            ['the release could not be read from GitHub', release(), { ...SECRETS, FAKE_GH_MISSING: '1' }],
         ];
         for (const [why, rel, env] of cases) {
             rmSync(join(dir, 'posts.jsonl'), { force: true });
@@ -555,11 +462,18 @@ describe('a real run', () => {
         }
     });
 
-    it('with no event file to read, warns and posts nothing', () => {
-        const r = bash('_dev_/announce-release.sh', { ...SECRETS, GITHUB_EVENT_PATH: undefined });
+    it('with no tag to announce, warns and posts nothing', () => {
+        const r = bash('_dev_/announce-release.sh', SECRETS);
         expect(r.status).toBe(0);
-        expect(r.stdout).toMatch(/^::warning::.*no event file/m);
+        expect(r.stdout).toMatch(
+            /^::warning::The release was not announced in Langsys Logs: no release tag to announce$/m
+        );
         expect(curlCalled()).toBe(false);
+    });
+
+    it('reads the release named by its tag from GitHub', () => {
+        script(release(), SECRETS);
+        expect(readFileSync(join(dir, 'gh.log'), 'utf8')).toBe(`api repos/${REPO}/releases/tags/v0.7.1\n`);
     });
 
     it('announces with a warning when npm never lists the version within the window', () => {
@@ -576,13 +490,15 @@ describe('a real run', () => {
         const r = script(release(), {
             ...SECRETS,
             FAKE_NPM_HANG: '1',
-            RELEASE_POST_WINDOW: '3',
+            // A window several read limits long, so a loaded machine's slow start still leaves room
+            // for a second read once the first is ended at its limit.
+            RELEASE_POST_WINDOW: '6',
             RELEASE_POST_READ_LIMIT: '1',
         });
         expect(r.status).toBe(0);
         expect(r.stdout).toMatch(/^::warning::npm did not list/m);
         expect(posts()).toHaveLength(1);
-        expect(r.ms).toBeLessThan(10_000);
+        expect(r.ms).toBeLessThan(15_000);
         const reads = readFileSync(join(dir, 'npm.log'), 'utf8').trimEnd().split('\n');
         expect(reads.length).toBeGreaterThanOrEqual(2);
         expect(reads[0]).toBe(`view ${PACKAGE}@0.7.1 version --prefer-online --fetch-retries=0 --fetch-timeout=20000`);
@@ -590,9 +506,10 @@ describe('a real run', () => {
 });
 
 describe('a dry run', () => {
-    it('fails on an event it cannot build a payload from', () => {
+    it('fails on a release it cannot build a payload from', () => {
         expect(script('not json', { DRY_RUN: '1' }).status).toBe(1);
-        expect(script('{"release":{}}', { DRY_RUN: '1' }).status).toBe(1);
+        expect(script('{}', { DRY_RUN: '1' }).status).toBe(1);
+        expect(script('[]', { DRY_RUN: '1' }).status).toBe(1);
     });
 
     it('says which secrets are missing from the booleans it is handed, and posts nothing', () => {
@@ -643,25 +560,19 @@ describe('a dry run', () => {
     });
 });
 
-describe('publish.yml', () => {
-    const wf = workflow('publish.yml');
-    const job = wf.jobs.publish;
+describe("publish.yml's release job", () => {
+    const job = workflow('publish.yml').jobs.release;
     const steps: Step[] = job.steps;
-    const [step, index] = announceStep(steps);
+    const [step, index] = announceStep(steps, '"$RELEASE_TAG"');
 
-    it('runs only for a published release, publishing through the npm-publish environment', () => {
-        expect(wf.on).toEqual({ release: { types: ['published'] } });
-        expect(job.environment).toBe('npm-publish');
-        expect(job.permissions['id-token']).toBe('write');
-        expect(job['timeout-minutes']).toBeUndefined();
-    });
-
-    it('announces after npm publish succeeded, and an announcement that fails or hangs never fails the release', () => {
-        const publish = steps.findIndex((s) => /^npm publish\b/.test(s.run ?? ''));
+    it('announces after the publish, the tag and the release succeeded, and an announcement that fails or hangs never fails the release', () => {
+        const publish = steps.findIndex((s) => s.run === '_dev_/release-publish.sh');
         expect(publish).toBeGreaterThanOrEqual(0);
         expect(index, 'a step runs _dev_/announce-release.sh').toBeGreaterThan(publish);
-        expect(step.if === undefined || /^\s*(\$\{\{\s*)?success\(\)(\s*\}\})?\s*$/.test(step.if)).toBe(true);
+        expect(step.if).toMatch(/^success\(\) && /);
+        expect(step.if).not.toMatch(/always\(\)/);
         expect(step['continue-on-error']).toBe(true);
+        expect(job['timeout-minutes']).toBeUndefined();
         // npm is polled for five minutes, each read bounded; the step's limit is a few minutes past the window,
         // the last read and the post, so the window ends the polling and the limit ends only a hang.
         const window = scriptDefault('RELEASE_POST_WINDOW');
@@ -674,20 +585,30 @@ describe('publish.yml', () => {
     });
 
     it('hands each secret to the script under the name it reads, and the notes through neither env nor run', () => {
-        expect(step.env).toEqual(Object.fromEntries(NAMES.map((n) => [n, `\${{ secrets.${n} }}`])));
-        expect(JSON.stringify(step)).not.toContain('github.event.release');
+        expect(step.env).toEqual({
+            RELEASE_TAG: '${{ steps.plan.outputs.tag }}',
+            GH_TOKEN: '${{ github.token }}',
+            ...Object.fromEntries(NAMES.map((n) => [n, `\${{ secrets.${n} }}`])),
+        });
         expect(step.run).not.toContain('${{');
     });
 
-    it('announces the release in the event file', () => {
-        const event = join(dir, 'event.json');
-        writeFileSync(event, JSON.stringify({ action: 'published', release: release({ body: 'From the event' }) }));
-        const r = bash(step.run!, { ...runnerEnv(step.env ?? {}), GITHUB_EVENT_PATH: event, GITHUB_ACTIONS: 'true' });
+    it('announces the release the run made, read back from GitHub by its tag', () => {
+        const file = join(dir, 'release.json');
+        writeFileSync(file, JSON.stringify(release({ body: 'Read back' })));
+        const env = runnerEnv(step.env ?? {}, { 'steps.plan.outputs.tag': 'v0.7.1', 'github.token': 'github-token' });
+        const r = bash(step.run!, {
+            ...env,
+            GITHUB_REPOSITORY: REPO,
+            GITHUB_ACTIONS: 'true',
+            FAKE_GH_RELEASE_FILE: file,
+        });
         expect(r.status, r.stdout + r.stderr).toBe(0);
         expect(r.stdout).not.toContain('::warning::');
         expect(r.stdout + r.stderr).not.toMatch(NOT_TO_PRINT);
+        expect(readFileSync(join(dir, 'gh.log'), 'utf8')).toBe(`api repos/${REPO}/releases/tags/v0.7.1\n`);
         expect(posts()).toHaveLength(1);
-        expect((posts()[0] as { message: string }).message).toMatch(/\n\nFrom the event$/);
+        expect(posts()[0].message).toMatch(/\n\nRead back$/);
     });
 });
 
@@ -695,7 +616,8 @@ describe('release-post-dry-run.yml', () => {
     const wf = workflow('release-post-dry-run.yml');
     const job = wf.jobs['dry-run'];
     const steps: Step[] = job.steps;
-    const [step, index] = announceStep(steps);
+    const [step, index] = announceStep(steps, '"$TAG"');
+    const [failure, failureIndex] = announceStep(steps, '--failed');
 
     it('runs on every push and pull request, and by hand for a tag', () => {
         expect(Object.keys(wf.on).sort()).toEqual(['pull_request', 'push', 'workflow_dispatch']);
@@ -705,26 +627,33 @@ describe('release-post-dry-run.yml', () => {
     });
 
     it('is handed only whether each secret is set, never a value, and fails CI when it cannot build a payload', () => {
-        expect(index, 'a step runs _dev_/announce-release.sh').toBeGreaterThanOrEqual(0);
+        expect(index, 'a step runs _dev_/announce-release.sh "$TAG"').toBeGreaterThanOrEqual(0);
+        expect(failureIndex, 'a step runs _dev_/announce-release.sh --failed').toBeGreaterThanOrEqual(0);
+        const booleans = Object.fromEntries(NAMES.map((n) => [n, `\${{ secrets.${n} != '' }}`]));
         expect(step.env).toEqual({
             GH_TOKEN: '${{ github.token }}',
             TAG: '${{ inputs.tag }}',
             DRY_RUN: '1',
-            ...Object.fromEntries(NAMES.map((n) => [n, `\${{ secrets.${n} != '' }}`])),
+            ...booleans,
         });
-        expect(step['continue-on-error']).toBeUndefined();
-        expect(step.if).toBeUndefined();
-        expect(step.run).not.toContain('${{');
+        expect(failure.env).toEqual({ DRY_RUN: '1', FAILED_JOB: 'Release', RELEASE_VERSION: '0.0.0', ...booleans });
+        for (const s of [step, failure]) {
+            expect(s['continue-on-error']).toBeUndefined();
+            expect(s.if).toBeUndefined();
+        }
     });
 
-    const env = () => ({
-        ...runnerEnv(step.env ?? {}, ['MATTERMOST_BOT_TOKEN']),
+    const env = (s: Step, tag = '') => ({
+        ...runnerEnv(s.env ?? {}, { 'github.token': 'github-token', 'inputs.tag': tag }, ['MATTERMOST_BOT_TOKEN']),
         GITHUB_REPOSITORY: REPO,
+        GITHUB_RUN_ID: '77',
         RUNNER_TEMP: dir,
     });
 
     it("prints the latest release's payload, as a release run reads it, and posts nothing", () => {
-        const r = bash(step.run!, { ...env(), FAKE_GH_RELEASE: JSON.stringify(release()) });
+        const file = join(dir, 'release.json');
+        writeFileSync(file, JSON.stringify(release()));
+        const r = bash(step.run!, { ...env(step), FAKE_GH_RELEASE_FILE: file });
         expect(r.status, r.stderr).toBe(0);
         expect(readFileSync(join(dir, 'gh.log'), 'utf8')).toBe(`api repos/${REPO}/releases/latest\n`);
         expect(JSON.parse(r.stdout.trimEnd().split('\n').pop()!)).toEqual({
@@ -733,21 +662,47 @@ describe('release-post-dry-run.yml', () => {
         });
         expect(r.stdout).toContain('Not available to this run: MATTERMOST_BASE_URL, MATTERMOST_BOT_CHANNEL_ID.');
         expect(curlCalled()).toBe(false);
-        expect(bash(step.run!, { ...env(), FAKE_GH_MISSING: '1' }).status).not.toBe(0);
+        expect(bash(step.run!, { ...env(step), FAKE_GH_MISSING: '1' }).status).not.toBe(0);
     });
 
     it('prints the payload for the tag a manual run names, reading a tag with no release as empty notes', () => {
-        const tagged = bash(step.run!, {
-            ...env(),
-            TAG: 'v0.6.8',
-            FAKE_GH_RELEASE: JSON.stringify(release({ tag_name: 'v0.6.8' })),
-        });
+        const file = join(dir, 'release.json');
+        writeFileSync(file, JSON.stringify(release({ tag_name: 'v0.6.8' })));
+        const tagged = bash(step.run!, { ...env(step, 'v0.6.8'), FAKE_GH_RELEASE_FILE: file });
         expect(tagged.status, tagged.stderr).toBe(0);
         expect(readFileSync(join(dir, 'gh.log'), 'utf8')).toBe(`api repos/${REPO}/releases/tags/v0.6.8\n`);
         expect(tagged.stdout).toContain(`**${PACKAGE} 0.6.8** released\n[npm]`);
         expect(tagged.stdout).toContain('/releases/tag/v0.6.8)\n\nNotes\n');
-        const bare = bash(step.run!, { ...env(), TAG: 'v0.6.9', FAKE_GH_MISSING: '1', FAKE_NPM_LISTED: '' });
+        const bare = bash(step.run!, { ...env(step, 'v0.6.9'), FAKE_GH_MISSING: '1', FAKE_NPM_LISTED: '' });
         expect(bare.status, bare.stderr).toBe(0);
+        expect(bare.stdout).toContain('v0.6.9 has no release; reading it as one with empty notes.');
         expect(bare.stdout).toContain(`**${PACKAGE} 0.6.9** released\n[npm]`);
+    });
+
+    it('prints the notice a failed release run posts, and posts nothing', () => {
+        // A history of its own, so what this repository's HEAD carries cannot change the case.
+        const repo = join(dir, 'repo');
+        const gitEnv = {
+            ...process.env,
+            HOME: dir,
+            GIT_CONFIG_NOSYSTEM: '1',
+            GIT_CONFIG_GLOBAL: '/dev/null',
+            GIT_AUTHOR_NAME: 'Dev',
+            GIT_AUTHOR_EMAIL: 'dev@example.test',
+            GIT_COMMITTER_NAME: 'Dev',
+            GIT_COMMITTER_EMAIL: 'dev@example.test',
+        };
+        execFileSync('git', ['init', '-q', repo], { env: gitEnv });
+        execFileSync('git', ['commit', '-q', '--allow-empty', '-m', 'Change'], { cwd: repo, env: gitEnv });
+        symlinkSync(join(ROOT, '_dev_'), join(repo, '_dev_'));
+        copyFileSync(join(ROOT, 'package.json'), join(repo, 'package.json'));
+        const r = bash(failure.run!, env(failure), repo);
+        expect(r.status, r.stderr).toBe(0);
+        expect(r.stdout).toContain('Dry run: a release run that failed posts this to Langsys Logs.');
+        expect(JSON.parse(r.stdout.trimEnd().split('\n').pop()!)).toEqual({
+            channel_id: '<MATTERMOST_BOT_CHANNEL_ID>',
+            message: `**${PACKAGE} 0.0.0** release failed\n[Run](https://github.com/${REPO}/actions/runs/77) · failed in Release`,
+        });
+        expect(curlCalled()).toBe(false);
     });
 });

@@ -17,6 +17,11 @@ export default tseslint.config(
     },
     js.configs.recommended,
     ...tseslint.configs.recommended,
+    // The release scripts in _dev_ run on Node.
+    {
+        files: ['_dev_/**/*.mjs'],
+        languageOptions: { globals: { process: 'readonly', console: 'readonly' } },
+    },
     {
         files: ['src/**/*.{ts,tsx}'],
         plugins: { 'react-hooks': reactHooks },
