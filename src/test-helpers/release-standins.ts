@@ -143,6 +143,12 @@ answer 201
 `,
     // gh, answering only the calls a release run makes, with a token (GH_TOKEN), as gh in a
     // workflow needs, and refusing every other one (exit 2).
+    // `gh api --paginate --slurp repos/<this repo>/commits/<sha>/pulls`: the pull requests GitHub
+    // lists for the commit, as one slurped page: $FAKE_DIR/pulls/<sha>.json (a JSON array) when
+    // a test wrote one, [] for any other commit of the repository, GitHub's 422 for a commit it
+    // lacks, and a 502 with FAKE_GH_PULLS_DOWN. Each lookup's sha goes to $FAKE_DIR/pull-lookups.
+    // `gh api repos/<this repo>/actions/runs/<GITHUB_RUN_ID>`: the file FAKE_GH_RUN_FILE names,
+    // else the run with run_started_at FAKE_GH_RUN_STARTED, else GitHub's 404.
     // `gh api repos/<this repo>/releases/tags/<tag>` (or `…/releases/latest`): the file
     // FAKE_GH_RELEASE_FILE names; else, for a release made here, the release with its notes;
     // else, or with FAKE_GH_MISSING, or for any other path, GitHub's 404 and a failure.
@@ -161,6 +167,40 @@ not_found() {
     exit 1
 }
 case "$1 $2" in
+    "api --paginate")
+        [ $# -eq 4 ] && [ "$3" = --slurp ] || exit 2
+        case "$4" in
+            'repos/${REPO}/commits/'*/pulls) sha="\${4#repos/${REPO}/commits/}"; sha="\${sha%/pulls}" ;;
+            *) exit 2 ;;
+        esac
+        [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || exit 2
+        echo "$sha" >> "$FAKE_DIR/pull-lookups"
+        if [ -n "$FAKE_GH_PULLS_DOWN" ]; then
+            echo '{"message":"Server Error","status":"502"}'
+            echo 'gh: Server Error (HTTP 502)' >&2
+            exit 1
+        fi
+        if [ -f "$FAKE_DIR/pulls/$sha.json" ]; then
+            jq -c '[.]' "$FAKE_DIR/pulls/$sha.json"
+            exit 0
+        fi
+        if ! git cat-file -e "$sha^{commit}" 2>/dev/null; then
+            printf '{"message":"No commit found for SHA: %s","status":"422"}\\n' "$sha"
+            echo "gh: No commit found for SHA: $sha (HTTP 422)" >&2
+            exit 1
+        fi
+        echo '[[]]'
+        ;;
+    "api repos/${REPO}/actions/runs/"*)
+        [ $# -eq 2 ] && [ "\${2##*/}" = "$GITHUB_RUN_ID" ] || not_found
+        if [ -n "$FAKE_GH_RUN_FILE" ]; then
+            cat "$FAKE_GH_RUN_FILE"
+            exit 0
+        fi
+        [ -n "$FAKE_GH_RUN_STARTED" ] || not_found
+        jq -n --arg id "$GITHUB_RUN_ID" --arg at "$FAKE_GH_RUN_STARTED" \\
+            '{id: ($id | tonumber), status: "in_progress", run_started_at: $at}'
+        ;;
     "api "*)
         [ $# -eq 2 ] || exit 2
         case "$2" in
@@ -240,6 +280,33 @@ export function standins(dir: string): string {
     mkdirSync(bin, { recursive: true });
     for (const name of Object.keys(STANDINS)) symlinkSync(join(writtenStandins(), name), join(bin, name));
     return bin;
+}
+
+/**
+ * The announcement of `version` (SDK spec REL-1), laid out as the Langsys API's deploy notice:
+ * the heading, the facts as code-labelled lines, then the notes under **Changes:**, which empty
+ * notes leave out. `duration` is the Duration line's value, or a pattern's source for it.
+ */
+export function announcement(version: string, notes = '', duration?: string): string {
+    return (
+        `##### ${PACKAGE} - :rocket: Release v${version} successful\n` +
+        `\`Version\` ${version}\n` +
+        (duration === undefined ? '' : `\`Duration\` ${duration}s\n`) +
+        `\`Registry\` [npm](https://www.npmjs.com/package/${PACKAGE}/v/${version})\n` +
+        `\`Release notes\` [GitHub](https://github.com/${REPO}/releases/tag/v${version})` +
+        (notes === '' ? '' : `\n\n**Changes:**\n${notes}`)
+    );
+}
+
+/** The notice of a failed release run, `version` once the run has one. */
+export function failureNotice(version: string, job: string, run: string, duration?: string): string {
+    return (
+        `##### ${PACKAGE} - :rotating_light: Release ${version ? `v${version} ` : ''}failed\n` +
+        (version ? `\`Version\` ${version}\n` : '') +
+        `\`Failed at\` ${job}\n` +
+        `\`Run\` [${run}](https://github.com/${REPO}/actions/runs/${run})` +
+        (duration === undefined ? '' : `\n\`Duration\` ${duration}s`)
+    );
 }
 
 /** The bodies the stand-in Mattermost accepted. */

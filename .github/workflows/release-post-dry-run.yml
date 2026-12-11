@@ -6,7 +6,8 @@ name: Langsys Logs post (dry run)
 # as that run does, so a script that can no longer build a post fails here: a release swallows
 # a failed post, so there it would show only as a missing announcement. It prints the notice a
 # failed run posts too. It is handed only whether each secret is set, never a value, and says
-# which are missing.
+# which are missing. It reads its own run's start for the Duration line (actions: read), and the
+# failure notice reads HEAD through its pull request (pull-requests: read).
 
 on:
   push:
@@ -23,6 +24,8 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      pull-requests: read
+      actions: read
     steps:
       - uses: actions/checkout@v5
 
@@ -41,6 +44,7 @@ jobs:
       - name: Print the notice a failed release run posts
         env:
           DRY_RUN: '1'
+          GH_TOKEN: ${{ github.token }}
           FAILED_JOB: Release
           RELEASE_VERSION: 0.0.0
           MATTERMOST_BASE_URL: ${{ secrets.MATTERMOST_BASE_URL != '' }}

@@ -10,8 +10,11 @@ name: Release
 #
 # The file keeps the name publish.yml and the npm-publish environment, which npm's trusted
 # publisher for langsys-js-react names. No expression holding a commit message or a pull
-# request's description reaches an env or a run here: the scripts read them from git and the
-# event file.
+# request's description reaches an env or a run here: the scripts read them from git, the event
+# file and GitHub's API. A merge commit holds its pull request's description wrapped at 72
+# columns, so the plan reads a merge through its pull request (pull-requests: read), and the
+# posts give the run's duration from its start (actions: read). A job's permissions replace the
+# workflow's, so each job that sets its own restates contents: read for its checkout.
 
 on:
   push:
@@ -37,6 +40,9 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v5
         with:
@@ -45,6 +51,7 @@ jobs:
       - name: Print the version and summary
         env:
           DRY_RUN: '1'
+          GH_TOKEN: ${{ github.token }}
         run: node _dev_/release-plan.mjs
 
   ci:
@@ -61,6 +68,8 @@ jobs:
     permissions:
       contents: write
       id-token: write
+      pull-requests: read
+      actions: read
     outputs:
       version: ${{ steps.plan.outputs.version }}
     steps:
@@ -78,6 +87,7 @@ jobs:
         id: plan
         env:
           RELEASE_SUMMARY_FILE: ${{ runner.temp }}/release-summary.md
+          GH_TOKEN: ${{ github.token }}
         run: node _dev_/release-plan.mjs
 
       # OIDC trusted publishing (tokenless) requires npm >= 11.5.1; Node 22 ships npm 10.x.
@@ -121,6 +131,10 @@ jobs:
     if: failure() && github.event_name == 'push'
     needs: [ci, release]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
     steps:
       - uses: actions/checkout@v5
         with:
@@ -132,6 +146,7 @@ jobs:
         env:
           FAILED_JOB: ${{ needs.ci.result == 'failure' && 'Tests' || 'Release' }}
           RELEASE_VERSION: ${{ needs.release.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
           MATTERMOST_BASE_URL: ${{ secrets.MATTERMOST_BASE_URL }}
           MATTERMOST_BOT_TOKEN: ${{ secrets.MATTERMOST_BOT_TOKEN }}
           MATTERMOST_BOT_CHANNEL_ID: ${{ secrets.MATTERMOST_BOT_CHANNEL_ID }}

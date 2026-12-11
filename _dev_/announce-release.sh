@@ -20,14 +20,20 @@
 #   FAILED_JOB                 with --failed: the job that failed
 #   RELEASE_VERSION            with --failed: the version, once the run has one
 #
-# The three are repository secrets of the same names. The message is
-# "**<package> <version>** released", then on the next line links to the version on npm and to
-# the release, then, after a blank line, the release notes cut at 3,000 code points. It is
-# posted once npm lists the version, or when the five-minute window for that ends, with a
-# warning. The failure notice is "**<package>** release failed" ("**<package> <version>**
-# release failed" once the run has its version), then on the next line the run's page and the
-# job that failed. It goes out whatever HEAD's markers say, except for a merge whose own markers
-# release nothing ([bump:none]), as `_dev_/release-plan.mjs --withheld` decides.
+# The three are repository secrets of the same names. The message is laid out as the Langsys
+# API's deploy notice is: "##### <package> - :rocket: Release v<version> successful", then the
+# facts as lines of a code-formatted label and its value (`Version`, `Duration`, `Registry`
+# linking the version on npm, `Release notes` linking the release), then, after a blank line,
+# "**Changes:**" and the release notes cut at 3,000 code points; empty notes leave out the
+# blank line and "**Changes:**". It is posted once npm lists the version, or when the
+# five-minute window for that ends, with a warning. The failure notice is
+# "##### <package> - :rotating_light: Release v<version> failed" ("Release failed" and no
+# `Version` line before the run has its version), then `Version`, `Failed at` (the job that
+# failed), `Run` (linking the run) and `Duration`. It goes out whatever HEAD's markers say,
+# except for a merge whose own markers release nothing ([bump:none]), as
+# `_dev_/release-plan.mjs --withheld` decides. The duration is the whole seconds from the run's
+# start (run_started_at, read with GH_TOKEN; the job holds actions: read) to the post; with no
+# run (GITHUB_RUN_ID), or a start that cannot be read, the `Duration` line is left out.
 #
 # A real run never exits non-zero: the release run runs it after the version is on npm, or
 # after the run failed, so a post that fails is a warning, never a failed release. A dry run
@@ -83,6 +89,19 @@ if [ -n "$missing" ]; then
 elif [ -n "$dry_run" ]; then
     echo "MATTERMOST_BASE_URL, MATTERMOST_BOT_TOKEN and MATTERMOST_BOT_CHANNEL_ID are set for this run."
 fi
+
+# The whole seconds since this run started, or nothing when they cannot be read: no run, an
+# answer from GitHub that is not a run with its start, or a start that is not in the past.
+duration() {
+    local run="${GITHUB_RUN_ID:-}" started now
+    [ -n "$run" ] || return 0
+    started="$(gh api "repos/$repo/actions/runs/$run" 2>/dev/null |
+        jq -r '.run_started_at | strings | fromdateiso8601' 2>/dev/null)" || return 0
+    [[ "$started" =~ ^[0-9]+$ ]] || return 0
+    now="$(date +%s)"
+    [ "$now" -ge "$started" ] || return 0
+    echo $((now - started))
+}
 
 # The payload as Mattermost's POST /posts takes it, for channel $1; the message ($message,
 # a JSON string) goes in on stdin.
@@ -141,9 +160,12 @@ if [ -n "$failed" ]; then
         exit 0
     fi
     message="$(jq -n -c --arg package "$package" --arg version "$version" --arg job "$job" \
-        --arg run "https://github.com/$repo/actions/runs/$run" '
-        "**\($package)\(if $version == "" then "" else " " + $version end)** release failed"
-            + "\n[Run](\($run)) · failed in \($job)"
+        --arg run "$run" --arg url "https://github.com/$repo/actions/runs/$run" --arg duration "$(duration)" '
+        "##### \($package) - :rotating_light: Release \(if $version == "" then "" else "v" + $version + " " end)failed"
+            + (if $version == "" then "" else "\n`Version` \($version)" end)
+            + "\n`Failed at` \($job)"
+            + "\n`Run` [\($run)](\($url))"
+            + (if $duration == "" then "" else "\n`Duration` \($duration)s" end)
     ')" || fail "the message could not be built"
     deliver "Announced in Langsys Logs that the $package release failed."
 fi
@@ -213,14 +235,14 @@ done
 
 # The notes lose carriage returns and trailing blank lines, in linear time (jq's regular
 # expressions slow sharply on long input, so they see only the cut text), and are cut at
-# 3,000 code points, ending in an ellipsis. They come last, below the links, so a code block
+# 3,000 code points, ending in an ellipsis. They come last, below the facts, so a code block
 # or a list the cut leaves open runs to the end of the post and holds only notes. Nothing is
 # appended to close it: whether a cut leaves a code block open depends on how CommonMark reads
 # list items (a fence on the marker line, lazy continuation lines, tabs), and a closing fence
 # written where no block was open would open one. Every @ before all, channel or here, in any
 # case and written as itself or with character references, gets a zero-width space, so the notes
 # never notify the whole channel.
-message="$(jq -c --arg package "$package" --arg version "$version" --arg repo "$repo" '
+message="$(jq -c --arg package "$package" --arg version "$version" --arg repo "$repo" --arg duration "$(duration)" '
     def rstrip_ws:
         explode as $c
         | (first(range(($c | length) - 1; -1; -1) | select($c[.] | IN(9, 10, 11, 12, 13, 32) | not)) // -1) as $i
@@ -244,10 +266,12 @@ message="$(jq -c --arg package "$package" --arg version "$version" --arg repo "$
         | cut(3000)
         | quiet_mentions
     ) as $notes
-    | "**\($package) \($version)** released"
-        + "\n[npm](https://www.npmjs.com/package/\($package)/v/\($version))"
-        + " · [Release notes](https://github.com/\($repo)/releases/tag/\($release.tag_name))"
-        + (if $notes == "" then "" else "\n\n" + $notes end)
+    | "##### \($package) - :rocket: Release v\($version) successful"
+        + "\n`Version` \($version)"
+        + (if $duration == "" then "" else "\n`Duration` \($duration)s" end)
+        + "\n`Registry` [npm](https://www.npmjs.com/package/\($package)/v/\($version))"
+        + "\n`Release notes` [GitHub](https://github.com/\($repo)/releases/tag/\($release.tag_name))"
+        + (if $notes == "" then "" else "\n\n**Changes:**\n" + $notes end)
 ' "$release")" || fail "the message could not be built"
 
 deliver "Announced $package $version in Langsys Logs."

@@ -20,6 +20,8 @@ import {
     REPO,
     ROOT,
     SECRETS,
+    announcement,
+    failureNotice,
     posts as postsIn,
     runnerEnv,
     standins,
@@ -133,10 +135,12 @@ function message(rel: Release, env: Record<string, string | undefined> = {}): st
     return payload.message;
 }
 
-/** The notes as posted: everything after the blank line below the links. */
+const CHANGES = '\n\n**Changes:**\n';
+
+/** The notes as posted: everything below the **Changes:** line under the facts. */
 function notesOf(text: string): string {
-    const blank = text.indexOf('\n\n');
-    return blank < 0 ? '' : text.slice(blank + 2);
+    const at = text.indexOf(CHANGES);
+    return at < 0 ? '' : text.slice(at + CHANGES.length);
 }
 
 // Mattermost's two renderers: its fork of marked on the web and desktop apps (vendored byte-exact
@@ -170,20 +174,19 @@ function mentionsIn(markdown: string): string[] {
 /** Whether each of Mattermost's renderers shows both links of a message as links, not as code. */
 function linksRender(text: string): { marked: boolean; commonmark: boolean } {
     const links = (html: string) =>
-        /<a href="https:\/\/www\.npmjs\.com\/package\/[^"]*">npm<\/a> · <a href="https:\/\/github\.com\/[^"]*">Release notes<\/a>/.test(
-            html
-        );
+        /<code>Registry<\/code> <a href="https:\/\/www\.npmjs\.com\/package\/[^"]*">npm<\/a>/.test(html) &&
+        /<code>Release notes<\/code> <a href="https:\/\/github\.com\/[^"]*">GitHub<\/a>/.test(html);
     return { marked: links(renderMarked(text)), commonmark: links(renderCommonMark(text)) };
 }
 
-/** The message with its links moved below the notes. */
+/** The message with its facts, the links among them, moved below the notes. */
 function linksBelow(text: string): string {
-    const [title, links] = text.split('\n');
-    return `${title}\n${notesOf(text)}\n\n${links}`;
+    const [heading, ...rest] = text.slice(0, text.indexOf(CHANGES)).split('\n');
+    return `${heading}${CHANGES}${notesOf(text)}\n\n${rest.join('\n')}`;
 }
 
 /** The jq program the script builds the message with, as it stands in the script. */
-const PROGRAM = /--arg repo "\$repo" '\n([\s\S]*?)\n' "\$release"/.exec(
+const PROGRAM = /--arg duration "\$\(duration\)" '\n([^']*)\n' "\$release"/.exec(
     readFileSync(join(ROOT, '_dev_/announce-release.sh'), 'utf8')
 )?.[1];
 
@@ -193,7 +196,11 @@ function messages(bodies: string[]): string[] {
     const input = bodies.map((body) => JSON.stringify({ release: { tag_name: 'v0.7.1', body } })).join('\n');
     const r = spawnSync(
         'jq',
-        ['-c', '--arg', 'package', PACKAGE, '--arg', 'version', '0.7.1', '--arg', 'repo', REPO, PROGRAM!],
+        [
+            '-c',
+            ...['--arg', 'package', PACKAGE, '--arg', 'version', '0.7.1', '--arg', 'repo', REPO],
+            ...['--arg', 'duration', '', PROGRAM!],
+        ],
         {
             input,
             encoding: 'utf8',
@@ -210,17 +217,20 @@ function messages(bodies: string[]): string[] {
 const curlCalled = () => existsSync(join(dir, 'curl.args'));
 
 describe('the message', () => {
-    it('names the package and version, then links npm and the release, then gives the notes', () => {
+    it("is laid out as the API's deploy notice: the heading, the facts, then the notes under Changes", () => {
         expect(message(release())).toBe(
-            `**${PACKAGE} 0.7.1** released\n` +
-                `[npm](https://www.npmjs.com/package/${PACKAGE}/v/0.7.1) · ` +
-                `[Release notes](https://github.com/${REPO}/releases/tag/v0.7.1)\n\nNotes`
+            `##### ${PACKAGE} - :rocket: Release v0.7.1 successful\n` +
+                '`Version` 0.7.1\n' +
+                `\`Registry\` [npm](https://www.npmjs.com/package/${PACKAGE}/v/0.7.1)\n` +
+                `\`Release notes\` [GitHub](https://github.com/${REPO}/releases/tag/v0.7.1)\n` +
+                '\n**Changes:**\nNotes'
         );
+        expect(message(release())).toBe(announcement('0.7.1', 'Notes'));
     });
 
     it('titles every version alike, with no mark for a pre-release part or for GitHub calling it one', () => {
         const title = (rel: Release) => message(rel).split('\n')[0];
-        expect(title(release({ prerelease: true }))).toBe(`**${PACKAGE} 0.7.1** released`);
+        expect(title(release({ prerelease: true }))).toBe(`##### ${PACKAGE} - :rocket: Release v0.7.1 successful`);
         expect(
             title(
                 release({
@@ -229,23 +239,27 @@ describe('the message', () => {
                     html_url: `https://github.com/${REPO}/releases/tag/v1.0.0-beta.1`,
                 })
             )
-        ).toBe(`**${PACKAGE} 1.0.0-beta.1** released`);
+        ).toBe(`##### ${PACKAGE} - :rocket: Release v1.0.0-beta.1 successful`);
     });
 
     it('links the release by its repository and tag, on a runner and off one', () => {
         expect(message(release(), { GITHUB_REPOSITORY: 'other/repo' })).toContain(
-            '[Release notes](https://github.com/other/repo/releases/tag/v0.7.1)'
+            '`Release notes` [GitHub](https://github.com/other/repo/releases/tag/v0.7.1)'
         );
     });
 
-    it('ends the post at the links when the notes are empty, missing or only whitespace', () => {
+    it('ends the post at its Release notes line, with no blank line or Changes line, when the notes are empty, missing or only whitespace', () => {
         for (const body of ['', null, ' \r\n\r\n\t\n']) {
             expect(message(release({ body }))).toBe(
-                `**${PACKAGE} 0.7.1** released\n` +
-                    `[npm](https://www.npmjs.com/package/${PACKAGE}/v/0.7.1) · ` +
-                    `[Release notes](https://github.com/${REPO}/releases/tag/v0.7.1)`
+                `##### ${PACKAGE} - :rocket: Release v0.7.1 successful\n` +
+                    '`Version` 0.7.1\n' +
+                    `\`Registry\` [npm](https://www.npmjs.com/package/${PACKAGE}/v/0.7.1)\n` +
+                    `\`Release notes\` [GitHub](https://github.com/${REPO}/releases/tag/v0.7.1)`
             );
         }
+        const started = new Date(Date.now() - 5_000).toISOString().replace(/\.\d+Z$/, 'Z');
+        const text = message(release({ body: '' }), { GITHUB_RUN_ID: '77', FAKE_GH_RUN_STARTED: started });
+        expect(text).toMatch(/\n`Version` 0\.7\.1\n`Duration` \d+s\n`Registry` [^\n]+\n`Release notes` \[GitHub\]\([^)]*\)$/);
     });
 
     it('drops carriage returns and trailing blank lines from the notes, before it measures them', () => {
@@ -490,6 +504,60 @@ describe('a real run', () => {
         expect(readFileSync(join(dir, 'gh.log'), 'utf8')).toBe(`api repos/${REPO}/releases/tags/v0.7.1\n`);
     });
 
+    it("gives the whole seconds since the run's start as its Duration, from GitHub's record of the run", () => {
+        const started = new Date(Date.now() - 42_000).toISOString().replace(/\.\d+Z$/, 'Z');
+        const r = script(release(), { ...SECRETS, GITHUB_RUN_ID: '77', FAKE_GH_RUN_STARTED: started });
+        expect(r.status).toBe(0);
+        expect(r.stdout).not.toContain('::warning::');
+        const posted = posts()[0].message;
+        const m =
+            /\n`Version` 0\.7\.1\n`Duration` (\d+)s\n`Registry` [^\n]+\n`Release notes` \[GitHub\]\([^)]*\)\n\n\*\*Changes:\*\*\nNotes$/.exec(
+                posted
+            );
+        expect(m, posted).not.toBeNull();
+        expect(Number(m![1])).toBeGreaterThanOrEqual(42);
+        expect(Number(m![1])).toBeLessThan(42 + POST_LIMIT);
+        expect(readFileSync(join(dir, 'gh.log'), 'utf8')).toContain(`api repos/${REPO}/actions/runs/77\n`);
+        // A failed run's notice gives it too.
+        const failed = bash('_dev_/announce-release.sh --failed', {
+            ...SECRETS,
+            GITHUB_RUN_ID: '77',
+            FAKE_GH_RUN_STARTED: started,
+            FAILED_JOB: 'Release',
+            RELEASE_VERSION: '0.7.1',
+        });
+        expect(failed.status, failed.stderr).toBe(0);
+        const notice = posts()[1].message;
+        expect(notice.startsWith(`${failureNotice('0.7.1', 'Release', '77')}\n\`Duration\` `), notice).toBe(true);
+        expect(notice).toMatch(/\n`Duration` \d+s$/);
+    });
+
+    it("leaves the Duration line out, and posts as ever, when the run's start cannot be read", () => {
+        const file = (name: string, text: string) => {
+            writeFileSync(join(dir, name), text);
+            return join(dir, name);
+        };
+        const future = new Date(Date.now() + 600_000).toISOString().replace(/\.\d+Z$/, 'Z');
+        const cases: [string, Record<string, string | undefined>][] = [
+            ['no run', { GITHUB_RUN_ID: undefined, FAKE_GH_RUN_STARTED: '2026-01-01T00:00:00Z' }],
+            ['GitHub has no such run', { GITHUB_RUN_ID: '77' }],
+            ['an answer that is not JSON', { GITHUB_RUN_ID: '77', FAKE_GH_RUN_FILE: file('a', 'not json') }],
+            ['a run with no start', { GITHUB_RUN_ID: '77', FAKE_GH_RUN_FILE: file('b', '{"id":77}') }],
+            ['a start that is no time', { GITHUB_RUN_ID: '77', FAKE_GH_RUN_STARTED: 'yesterday' }],
+            ['a start in the future', { GITHUB_RUN_ID: '77', FAKE_GH_RUN_STARTED: future }],
+        ];
+        for (const [why, env] of cases) {
+            rmSync(join(dir, 'posts.jsonl'), { force: true });
+            const r = script(release(), { ...SECRETS, ...env });
+            expect(r.status, why).toBe(0);
+            expect(r.stdout, why).not.toContain('::warning::');
+            expect(
+                posts().map((p) => p.message),
+                why
+            ).toEqual([announcement('0.7.1', 'Notes')]);
+        }
+    });
+
     it('announces with a warning when npm never lists the version within the window', () => {
         const r = script(release(), { ...SECRETS, FAKE_NPM_LISTED: '', RELEASE_POST_WINDOW: '2' });
         expect(r.status).toBe(0);
@@ -622,7 +690,7 @@ describe("publish.yml's release job", () => {
         expect(r.stdout + r.stderr).not.toMatch(NOT_TO_PRINT);
         expect(readFileSync(join(dir, 'gh.log'), 'utf8')).toBe(`api repos/${REPO}/releases/tags/v0.7.1\n`);
         expect(posts()).toHaveLength(1);
-        expect(posts()[0].message).toMatch(/\n\nRead back$/);
+        expect(posts()[0].message).toBe(announcement('0.7.1', 'Read back'));
     });
 });
 
@@ -637,7 +705,8 @@ describe('release-post-dry-run.yml', () => {
         expect(Object.keys(wf.on).sort()).toEqual(['pull_request', 'push', 'workflow_dispatch']);
         expect(wf.on.push).toBeNull();
         expect(wf.on.workflow_dispatch.inputs.tag.required).toBe(true);
-        expect(job.permissions).toEqual({ contents: 'read' });
+        // actions: read for its own run's start, pull-requests: read for the failure notice's HEAD.
+        expect(job.permissions).toEqual({ contents: 'read', 'pull-requests': 'read', actions: 'read' });
     });
 
     it('is handed only whether each secret is set, never a value, and fails CI when it cannot build a payload', () => {
@@ -650,7 +719,13 @@ describe('release-post-dry-run.yml', () => {
             DRY_RUN: '1',
             ...booleans,
         });
-        expect(failure.env).toEqual({ DRY_RUN: '1', FAILED_JOB: 'Release', RELEASE_VERSION: '0.0.0', ...booleans });
+        expect(failure.env).toEqual({
+            DRY_RUN: '1',
+            GH_TOKEN: '${{ github.token }}',
+            FAILED_JOB: 'Release',
+            RELEASE_VERSION: '0.0.0',
+            ...booleans,
+        });
         for (const s of [step, failure]) {
             expect(s['continue-on-error']).toBeUndefined();
             expect(s.if).toBeUndefined();
@@ -669,7 +744,9 @@ describe('release-post-dry-run.yml', () => {
         writeFileSync(file, JSON.stringify(release()));
         const r = bash(step.run!, { ...env(step), FAKE_GH_RELEASE_FILE: file });
         expect(r.status, r.stderr).toBe(0);
-        expect(readFileSync(join(dir, 'gh.log'), 'utf8')).toBe(`api repos/${REPO}/releases/latest\n`);
+        expect(readFileSync(join(dir, 'gh.log'), 'utf8')).toBe(
+            `api repos/${REPO}/releases/latest\napi repos/${REPO}/actions/runs/77\n`
+        );
         expect(JSON.parse(r.stdout.trimEnd().split('\n').pop()!)).toEqual({
             channel_id: '<MATTERMOST_BOT_CHANNEL_ID>',
             message: message(release()),
@@ -684,13 +761,15 @@ describe('release-post-dry-run.yml', () => {
         writeFileSync(file, JSON.stringify(release({ tag_name: 'v0.6.8' })));
         const tagged = bash(step.run!, { ...env(step, 'v0.6.8'), FAKE_GH_RELEASE_FILE: file });
         expect(tagged.status, tagged.stderr).toBe(0);
-        expect(readFileSync(join(dir, 'gh.log'), 'utf8')).toBe(`api repos/${REPO}/releases/tags/v0.6.8\n`);
-        expect(tagged.stdout).toContain(`**${PACKAGE} 0.6.8** released\n[npm]`);
-        expect(tagged.stdout).toContain('/releases/tag/v0.6.8)\n\nNotes\n');
+        expect(readFileSync(join(dir, 'gh.log'), 'utf8')).toBe(
+            `api repos/${REPO}/releases/tags/v0.6.8\napi repos/${REPO}/actions/runs/77\n`
+        );
+        expect(tagged.stdout).toContain(`##### ${PACKAGE} - :rocket: Release v0.6.8 successful\n\`Version\``);
+        expect(tagged.stdout).toContain('/releases/tag/v0.6.8)\n\n**Changes:**\nNotes\n');
         const bare = bash(step.run!, { ...env(step, 'v0.6.9'), FAKE_GH_MISSING: '1', FAKE_NPM_LISTED: '' });
         expect(bare.status, bare.stderr).toBe(0);
         expect(bare.stdout).toContain('v0.6.9 has no release; reading it as one with empty notes.');
-        expect(bare.stdout).toContain(`**${PACKAGE} 0.6.9** released\n[npm]`);
+        expect(bare.stdout).toContain(`##### ${PACKAGE} - :rocket: Release v0.6.9 successful\n\`Version\``);
     });
 
     /** A history of its own, so what this repository's HEAD carries cannot change a case. */
@@ -719,7 +798,7 @@ describe('release-post-dry-run.yml', () => {
         expect(r.stdout).toContain('Dry run: a release run that failed posts this to Langsys Logs.');
         expect(JSON.parse(r.stdout.trimEnd().split('\n').pop()!)).toEqual({
             channel_id: '<MATTERMOST_BOT_CHANNEL_ID>',
-            message: `**${PACKAGE} 0.0.0** release failed\n[Run](https://github.com/${REPO}/actions/runs/77) · failed in Release`,
+            message: failureNotice('0.0.0', 'Release', '77'),
         });
         expect(curlCalled()).toBe(false);
     });
