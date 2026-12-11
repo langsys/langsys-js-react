@@ -1,0 +1,53 @@
+name: Langsys Logs post (dry run)
+
+# Prints the Langsys Logs posts a release run makes, without posting them (SDK spec REL-1): on
+# every push and pull request for the latest release, and on a manual run for the tag given.
+# It runs the script the release run in publish.yml runs, reading the release back from GitHub
+# as that run does, so a script that can no longer build a post fails here: a release swallows
+# a failed post, so there it would show only as a missing announcement. It prints the notice a
+# failed run posts too. It is handed only whether each secret is set, never a value, and says
+# which are missing. It reads its own run's start for the Duration line (actions: read), and the
+# failure notice reads HEAD through its pull request (pull-requests: read).
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The version tag whose announcement to print, e.g. v0.7.0. Nothing is posted.
+        required: true
+
+jobs:
+  dry-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v5
+
+      # The latest release, or the tag a manual run names; a tag with no release reads as a
+      # release with empty notes.
+      - name: Print the announcement
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          DRY_RUN: '1'
+          MATTERMOST_BASE_URL: ${{ secrets.MATTERMOST_BASE_URL != '' }}
+          MATTERMOST_BOT_TOKEN: ${{ secrets.MATTERMOST_BOT_TOKEN != '' }}
+          MATTERMOST_BOT_CHANNEL_ID: ${{ secrets.MATTERMOST_BOT_CHANNEL_ID != '' }}
+        run: _dev_/announce-release.sh "$TAG"
+
+      - name: Print the notice a failed release run posts
+        env:
+          DRY_RUN: '1'
+          GH_TOKEN: ${{ github.token }}
+          FAILED_JOB: Release
+          RELEASE_VERSION: 0.0.0
+          MATTERMOST_BASE_URL: ${{ secrets.MATTERMOST_BASE_URL != '' }}
+          MATTERMOST_BOT_TOKEN: ${{ secrets.MATTERMOST_BOT_TOKEN != '' }}
+          MATTERMOST_BOT_CHANNEL_ID: ${{ secrets.MATTERMOST_BOT_CHANNEL_ID != '' }}
+        run: _dev_/announce-release.sh --failed

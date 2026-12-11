@@ -1,18 +1,81 @@
-name: Publish to npm
+name: Release
+
+# Releases every push to main (SDK spec REL-2) and announces the release in Langsys Logs
+# (SDK spec REL-1), in one run: the tests (ci.yml), then the version and summary
+# (_dev_/release-plan.mjs), the npm publish, the tag and the GitHub release
+# (_dev_/release-publish.sh), then the announcement (_dev_/announce-release.sh). The version
+# comes from the Langsys API's markers on the merge, such as [bump:minor] or [version:X.Y.Z],
+# and lives in its tag alone. A run that fails posts a notice. On a pull request the run is a
+# dry run: it prints the version and summary the merge would release and publishes nothing.
+#
+# The file keeps the name publish.yml and the npm-publish environment, which npm's trusted
+# publisher for langsys-js-react names. No expression holding a commit message or a pull
+# request's description reaches an env or a run here: the scripts read them from git, the event
+# file and GitHub's API. A merge commit holds its pull request's description wrapped at 72
+# columns, so the plan reads a merge through its pull request (pull-requests: read), and the
+# posts give the run's duration from its start (actions: read). A job's permissions replace the
+# workflow's, so each job that sets its own restates contents: read for its checkout.
 
 on:
-  release:
-    types: [published]
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+# Pushes to main run one at a time, the tests included, in the order they reached main, and a
+# run in progress is never cancelled: each merge is released by its own run, counting from the
+# tag the run before it pushed. A pull request's run is a group of its own, its run's id, so it
+# never waits here.
+concurrency:
+  group: ${{ github.event_name == 'push' && 'release' || github.run_id }}
+  queue: max
 
 jobs:
-  publish:
+  dry-run:
+    name: What this merge would release
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Print the version and summary
+        env:
+          DRY_RUN: '1'
+          GH_TOKEN: ${{ github.token }}
+        run: node _dev_/release-plan.mjs
+
+  ci:
+    name: Tests
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: Release
+    if: github.event_name == 'push'
+    needs: ci
     runs-on: ubuntu-latest
     environment: npm-publish
     permissions:
-      contents: read
+      contents: write
       id-token: write
+      pull-requests: read
+      actions: read
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@v5
         with:
@@ -20,15 +83,71 @@ jobs:
           registry-url: https://registry.npmjs.org
           cache: npm
 
+      - name: Work out the version and summary
+        id: plan
+        env:
+          RELEASE_SUMMARY_FILE: ${{ runner.temp }}/release-summary.md
+          GH_TOKEN: ${{ github.token }}
+        run: node _dev_/release-plan.mjs
+
       # OIDC trusted publishing (tokenless) requires npm >= 11.5.1; Node 22 ships npm 10.x.
-      - run: npm install -g npm@latest
+      - name: Install the latest npm
+        if: steps.plan.outputs.release == 'true'
+        run: npm install -g npm@latest
 
-      - run: npm ci
+      - name: Install dependencies
+        if: steps.plan.outputs.release == 'true'
+        run: npm ci
 
-      - run: npm run typecheck
+      - name: Publish to npm, then tag and release on GitHub
+        if: steps.plan.outputs.release == 'true'
+        env:
+          RELEASE_VERSION: ${{ steps.plan.outputs.version }}
+          RELEASE_LATEST: ${{ steps.plan.outputs.latest }}
+          RELEASE_SUMMARY_FILE: ${{ runner.temp }}/release-summary.md
+          GH_TOKEN: ${{ github.token }}
+        run: _dev_/release-publish.sh
 
-      - run: npm test -- --run
+      # After the publish, the tag and the release succeeded, and never failing the release.
+      # The step's limit is a few minutes past the script's five-minute wait for npm to list
+      # the version; a job's limit would fail the release, a step's honours continue-on-error.
+      - name: Announce the release in Langsys Logs
+        if: success() && steps.plan.outputs.release == 'true' && steps.plan.outputs.notify == 'true'
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          RELEASE_TAG: ${{ steps.plan.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          MATTERMOST_BASE_URL: ${{ secrets.MATTERMOST_BASE_URL }}
+          MATTERMOST_BOT_TOKEN: ${{ secrets.MATTERMOST_BOT_TOKEN }}
+          MATTERMOST_BOT_CHANNEL_ID: ${{ secrets.MATTERMOST_BOT_CHANNEL_ID }}
+        run: _dev_/announce-release.sh "$RELEASE_TAG"
 
-      - run: npm run build
+  # A release that failed, from its tests to its GitHub release, is announced whatever the
+  # merge's markers say, except on a merge whose own markers release nothing ([bump:none]),
+  # which the script reads from HEAD. It never fails anything itself.
+  failure-notice:
+    name: Announce the failed release
+    if: failure() && github.event_name == 'push'
+    needs: [ci, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
-      - run: npm publish --provenance
+      - name: Announce the failed release in Langsys Logs
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          FAILED_JOB: ${{ needs.ci.result == 'failure' && 'Tests' || 'Release' }}
+          RELEASE_VERSION: ${{ needs.release.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          MATTERMOST_BASE_URL: ${{ secrets.MATTERMOST_BASE_URL }}
+          MATTERMOST_BOT_TOKEN: ${{ secrets.MATTERMOST_BOT_TOKEN }}
+          MATTERMOST_BOT_CHANNEL_ID: ${{ secrets.MATTERMOST_BOT_CHANNEL_ID }}
+        run: _dev_/announce-release.sh --failed

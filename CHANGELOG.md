@@ -1,3 +1,7 @@
+# Changelog
+
+Every merge to `main` is a release, and its notes are on the [GitHub releases page](https://github.com/langsys/langsys-js-react/releases). This file keeps the versions released before that, up to 0.7.0.
+
 ## 0.7.0 - 2026-11-14
 
 > Requires the base SDK `langsys-js-typescript@^0.7.4`, which carries write gating (ticket 838), the move (`previousCategory`), the previous messages category (`messagesPreviousCategory`), `<plaintext>` among the elements that are never translated, numbers formatted for the locale inside a translation's plural or gender form, and the VAR-3 marker reader this release's transform emits for.

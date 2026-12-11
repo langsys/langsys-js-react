@@ -1,9 +1,14 @@
 name: CI
 
+# The repository's tests. On a push to main, publish.yml calls this workflow and releases the
+# push only when it passes (SDK spec REL-2), so on its own it runs for pull requests and
+# pushes to other branches.
+
 on:
   push:
-    branches: [main]
+    branches-ignore: [main]
   pull_request:
+  workflow_call:
 
 jobs:
   check:

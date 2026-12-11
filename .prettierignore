@@ -13,3 +13,6 @@ yarn.lock
 
 # Generated
 CHANGELOG.md
+
+# Vendored byte-exact from mattermost/marked
+src/test-helpers/mattermost-marked.cjs

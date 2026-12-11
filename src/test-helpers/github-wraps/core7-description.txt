@@ -1,0 +1,9 @@
+The library is the same as 0.7.7. What changes is how it is released.
+
+- **Every merge to `main` is released.** Once its tests pass, the merge is published to npm with provenance, then tagged `vX.Y.Z` with a GitHub release, and posted in the Langsys Logs channel.
+- **The version lives in its tag.** `package.json` and the agent skill's frontmatter read `0.0.0` in the repository; the published package carries its version.
+- **The changelog is the GitHub releases page.** `CHANGELOG.md` keeps the versions up to 0.7.7 and points there.
+- **Every pull request shows what its merge would release**, its version and notes, before it is merged.
+
+[version:0.7.8] [deploy_summary]
+
