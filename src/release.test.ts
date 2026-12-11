@@ -891,6 +891,39 @@ function needsValues(ci: string, release: string, version = ''): Record<string, 
     return values;
 }
 
+describe('the release documentation', () => {
+    // Every release is a merge's run. A version published or a GitHub release made by hand puts a
+    // version on npm, or a tag on main, that the next run counts from.
+    const BY_HAND = [
+        /^npm publish\b/,
+        /^npm run release\b/,
+        /(^|[\s/])publish\.sh\b/,
+        /^gh release (create|edit|upload)\b/,
+        /-X POST\b.*\/releases\b/,
+        /^gh api\b.*\/releases\b.*\s-[fF]\s/,
+    ];
+
+    it('shows no command that publishes to npm or makes a GitHub release by hand', () => {
+        const docs = execFileSync('git', ['ls-files', '*.md'], { cwd: ROOT, encoding: 'utf8' })
+            .split('\n')
+            .filter((f) => f && f !== 'CHANGELOG.md' && !/^(contract-fixture|vectors)\//.test(f))
+            .filter((f) => existsSync(join(ROOT, f)));
+        const commands: [string, string][] = [];
+        for (const doc of docs) {
+            let fenced = false;
+            for (const line of readFileSync(join(ROOT, doc), 'utf8')
+                .replace(/\\\n\s*/g, ' ')
+                .split('\n')) {
+                if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
+                else if (fenced) commands.push([doc, line.trim()]);
+            }
+        }
+        // The control: the publishing guide's own command is read.
+        expect(commands).toContainEqual(['_dev_/PUBLISHING.md', 'DRY_RUN=1 _dev_/announce-release.sh vX.Y.Z']);
+        expect(commands.filter(([, c]) => BY_HAND.some((p) => p.test(c)))).toEqual([]);
+    });
+});
+
 describe('the stand-ins', () => {
     // The release tests count as evidence only while each stand-in refuses every call but the
     // one a release run makes (SDK spec CONF-2), so the calls a script gets wrong fail here.
@@ -992,6 +1025,12 @@ describe("publish.yml's release run", () => {
         expect(run.failed, run.log).toBe(false);
         expect(run.log).not.toContain('::warning::');
         expect(readFileSync(join(dir, 'published'), 'utf8')).toBe('1.1.0\n');
+        // npm brought up to one that publishes through OIDC (the runner's Node ships an older one),
+        // and the dependencies the build needs installed, before the publish.
+        const calls = readFileSync(join(dir, 'npm.log'), 'utf8')
+            .split('\n')
+            .filter((c) => c && !c.startsWith('view '));
+        expect(calls).toEqual(['install -g npm@latest', 'ci', 'pkg set version=1.1.0', 'publish --provenance']);
         expect(git('ls-remote', '--tags', 'origin')).toContain('refs/tags/v1.1.0');
         expect(posts(dir)).toEqual([
             {
@@ -1031,6 +1070,15 @@ describe("publish.yml's release run", () => {
         expect(readFileSync(join(dir, 'releases'), 'utf8')).toBe('v1.0.1\n');
         expect(posts(dir)).toHaveLength(2);
         expect(posts(dir)[1]).toEqual(posts(dir)[0]);
+    });
+
+    it('on a re-run of a merge carrying [skip notification], posts nothing again', () => {
+        commit('Quiet\n\n[skip notification]');
+        expect(releaseRun(before).failed).toBe(false);
+        const again = releaseRun(before);
+        expect(again.failed, again.log).toBe(false);
+        expect(again.outputs.plan.version).toBe('1.0.1');
+        expect(posts(dir)).toEqual([]);
     });
 
     it('stops at a failed publish: no tag, no release, no announcement', () => {
@@ -1141,7 +1189,7 @@ describe('publish.yml', () => {
         expect(JOBS['failure-notice'].if).toBe("failure() && github.event_name == 'push'");
     });
 
-    it('runs the tests first, as the CI workflow it calls, which no longer runs on a push to main itself', () => {
+    it('runs the tests first, as the CI workflow it calls, which does not run on a push to main itself', () => {
         expect(JOBS.ci.uses).toBe('./.github/workflows/ci.yml');
         expect(JOBS.release.needs).toBe('ci');
         const ci = workflow('ci.yml');

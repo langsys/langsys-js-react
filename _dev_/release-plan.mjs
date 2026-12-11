@@ -256,7 +256,8 @@ function plan(dry) {
     const notify = !(headMarkers.includes('skip notification') && !headMarkers.includes('notify'));
 
     if (headTag) {
-        // A re-run: HEAD was released as this version, whatever its markers say.
+        // A re-run: HEAD was released as this version, whatever version its markers name;
+        // [skip notification] on HEAD still holds the post.
         const own = new Set(lines(git('tag', '--points-at', 'HEAD')));
         const since = highest(lines(git('tag', '--merged', 'HEAD')).filter((t) => !own.has(t)));
         const version = headTag.slice(1);

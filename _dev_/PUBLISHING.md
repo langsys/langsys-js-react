@@ -46,7 +46,7 @@ The GitHub releases are the changelog. `CHANGELOG.md` keeps the versions up to 0
 
 ## Re-running a release
 
-A merge whose tag exists is released again as that version whatever its markers say: re-running its run publishes only what npm lacks, makes the GitHub release only if the tag has none, and announces the release again. So an announcement that failed goes out by re-running the run.
+A merge whose tag exists is released again as that version, whatever version its markers name: re-running its run publishes only what npm lacks, makes the GitHub release only if the tag has none, and announces the release again, unless HEAD carries `[skip notification]` without `[notify]`. So an announcement that failed goes out by re-running the run.
 
 A run that published but failed before it pushed its tag leaves the version on npm with no tag, and a later merge's run that counts to the same version fails on it. Push the tag on that run's merge by hand (`git tag vX.Y.Z <merge> && git push origin vX.Y.Z`), re-run that run, which makes the release and announces it, then re-run the later merges' failed runs.
 
