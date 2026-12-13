@@ -1,4 +1,4 @@
-## 1.7.1 - unreleased
+## 1.7.1 - 2026-12-13
 
 > Requires the base SDK `langsys-js-typescript@^1.7.9`. Every Langsys SDK moves to 1.x: this release is 0.7.0's next patch, numbered 1.7.1. Nothing in the React API changes.
 

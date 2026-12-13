@@ -1,6 +1,6 @@
 {
     "name": "langsys-js-react",
-    "version": "0.7.0",
+    "version": "1.7.1",
     "description": "React binding for the Langsys translation SDK — realtime continuous translations with automatic token discovery, delivered as hooks and a <Translate> component.",
     "author": "Langsys",
     "license": "MIT",
