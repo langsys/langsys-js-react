@@ -4,7 +4,11 @@
 
 ### Changed
 
-- **Base SDK bumped from `^0.7.4` to `^1.7.9`.** What reaches React apps through it: a catalog the browser already holds is revalidated with its `ETag` instead of downloaded again (a `304` costs two API units); on a server, a failed catalog fetch backs off instead of retrying on every render; a phrase rendered before `init()` and again after it registers once; and a string passed as a plural's count no longer renders "NaN" (`'300.4M'` shows `300.4M downloads`), though a count should still be passed as a number. With `legacyKeys`, a key's numbers print as plain digits, as i18next prints them. The base SDK's 1.x notes are on its GitHub releases page.
+- **Base SDK bumped from `^0.7.4` to `^1.7.9`.** New with the 1.x range: a string passed as a plural's count no longer renders "NaN" (`'300.4M'` shows `300.4M downloads`), though a count should still be passed as a number. A fresh install of 0.7.0 already resolved the core's 0.7.5 to 0.7.8 fixes: catalog revalidation with an `ETag`, back-off after a failed fetch on a server, one registration for a phrase rendered before and after `init()`, and plain digits for a legacy key's numbers. The base SDK's notes are on its GitHub releases page.
+
+### Upgrading
+
+- **If your app also depends on `langsys-js-typescript` directly** (to import the raw `writeEnabled` signal, or to call it outside React, as the README describes), move that dependency to `^1.7.9` too. A direct `^0.7.x` range can't share the 1.x copy this package now installs, so your import would reach a second copy of the core that `init()` never configured: its `writeEnabled` stays `undefined` and its `LangsysApp` is not the one the hooks read.
 
 ## 0.7.0 - 2026-11-14
 

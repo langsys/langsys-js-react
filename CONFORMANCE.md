@@ -2,6 +2,8 @@
 
 Conformance of this **binding** against the SDK Behaviour Spec.
 
+> **Stale since 1.7.1.** `package.json` now declares `langsys-js-typescript@^1.7.9`, and the lockfile resolves 1.7.9. This file still grades core 0.7.4, as its header says: its rows haven't been re-run against 1.7.9, because that needs an SDK test clone for the contract suite. The unit suite passes on 1.7.9 (466 passed, 2 expected fail). The vendored `contract-fixture/` tree and both `vectors/` blobs are unchanged at core `v1.7.9`. The core's `canonicalization-reference.json`, cited below, has changed: it is blob `e3057283` at `v1.7.9`.
+
 | | |
 |---|---|
 | **Spec revision read** | langsys `main` @ `dfc8976c489731c7c5236f53312dcca4b02aed6b`, docs/sdk-spec.mdx blob 2f5c755b86d93c19d831cfd693adf7358e554e75 (specVersion 8.7.1, 135 rules). ICU-7 is carried from a second revision: langsys `feature/838_write_key_gating` @ `ffef4d50`, docs/sdk-spec.mdx blob 4501476e3b4a3aee0b0db2dbb9825b596bb587cc (specVersion 8.7.0, 131 rules). |
