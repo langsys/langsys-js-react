@@ -1,3 +1,11 @@
+## 1.7.1 - unreleased
+
+> Requires the base SDK `langsys-js-typescript@^1.7.9`. Every Langsys SDK moves to 1.x: this release is 0.7.0's next patch, numbered 1.7.1. Nothing in the React API changes.
+
+### Changed
+
+- **Base SDK bumped from `^0.7.4` to `^1.7.9`.** What reaches React apps through it: a catalog the browser already holds is revalidated with its `ETag` instead of downloaded again (a `304` costs two API units); on a server, a failed catalog fetch backs off instead of retrying on every render; a phrase rendered before `init()` and again after it registers once; and a string passed as a plural's count no longer renders "NaN" (`'300.4M'` shows `300.4M downloads`), though a count should still be passed as a number. With `legacyKeys`, a key's numbers print as plain digits, as i18next prints them. The base SDK's 1.x notes are on its GitHub releases page.
+
 ## 0.7.0 - 2026-11-14
 
 > Requires the base SDK `langsys-js-typescript@^0.7.4`, which carries write gating (ticket 838), the move (`previousCategory`), the previous messages category (`messagesPreviousCategory`), `<plaintext>` among the elements that are never translated, numbers formatted for the locale inside a translation's plural or gender form, and the VAR-3 marker reader this release's transform emits for.

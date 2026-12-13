@@ -33,7 +33,7 @@ If you need the SDK outside React (a Node script, a non-React web app), import f
 npm install langsys-js-react
 ```
 
-`langsys-js-typescript` (`^0.7.3`) is installed automatically as a dependency. `react` is a peer dependency you already have.
+`langsys-js-typescript` (`^1.7.9`) is installed automatically as a dependency. `react` is a peer dependency you already have.
 
 ## Creating a Langsys project
 

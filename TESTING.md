@@ -16,7 +16,7 @@ see [Against a local Langsys](#against-a-local-langsys).
 
 ## 1. The core
 
-The core, `langsys-js-typescript`, is a published dependency (`^0.7.3` in `package.json`), and
+The core, `langsys-js-typescript`, is a published dependency (`^1.7.9` in `package.json`), and
 `npm ci` installs it from the registry. To try an unpublished core build, link it in
 `node_modules` only and never commit the change:
 
