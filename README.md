@@ -154,7 +154,7 @@ t('You have {count} new messages', 'Notifications', { count: 3, extra: 'x' });
 // ❌ Object literal may only specify known properties, and 'extra' does not exist
 ```
 
-Allowed value types: `string | number | Date | boolean`. Values are locale-formatted: numbers go through `Intl.NumberFormat` (`1234.5` → `1.234,5` in `de-DE`) and `Date` values through `Intl.DateTimeFormat` with the medium date style. Pass a string to opt out of formatting. Formatting always uses the catalog locale (falling back to `en`), never the host's default locale, so server and client render identically. The same holds inside a translation's plural or gender form.
+Allowed value types: `string | number | Date | boolean`. Values are locale-formatted: numbers go through `Intl.NumberFormat` (`1234.5` → `1.234,5` in `de-DE`) and `Date` values through `Intl.DateTimeFormat` with the medium date style. Pass a string to opt out of formatting, except for a count: Langsys can make any phrase with a placeholder a plural after your app ships, and a plural reads its count as a number, so pass counts as numbers (text such as `'300.4M'` renders as written in the plural's general form). Formatting always uses the catalog locale (falling back to `en`), never the host's default locale, so server and client render identically. The same holds inside a translation's plural or gender form.
 
 #### Plurals and gender: write the sentence flat
 
@@ -234,7 +234,7 @@ t('Buy now', inCategory('Checkout', { previousCategory: 'Header' }));
     <Phrase category="Cart" previousCategory="Basket">Your cart</Phrase> {/* Cart, moved from Basket */}
 </Translate>
 ```
-- **Needs base SDK `langsys-js-typescript@^0.7.3`**, which carries the move.
+- **Needs base SDK `langsys-js-typescript` 0.7.3 or later**, which carries the move.
 
 ### `<Translate>` — HTML content blocks
 
